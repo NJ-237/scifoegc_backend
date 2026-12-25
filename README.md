@@ -1,8 +1,8 @@
 # SciFo-EGC backend
 
 Node + Express API for the SciFo-EGC website (`scifo-egc`). It is the only
-program that talks to Firebase: the website calls the API for events and for
-administrator sign-in.
+program that talks to Firebase: the website calls the API for events, for changed
+texts and for administrator sign-in.
 
 ```
 Vue app ──HTTP /api──▶ this server ──Admin SDK──▶ Firestore and Firebase Auth
@@ -27,6 +27,24 @@ Needs Node 22.9 or newer.
 3. `npm run seed -- --overwrite` copies the website's events, with their French
    text, to Firestore. It saves a backup in `backups/` first. Use `--overwrite`
    only this once: later it would undo edits made on the admin page.
+
+## Database
+
+| Document | Fields |
+|---|---|
+| `events/<id>` | `startDate`, `endDate` (`2026-11-18`, or empty), `content.en`, `content.fr`, `revision`, `updatedAt` |
+| `site/languages` | `en`, `fr`: only the texts that administrators changed; `revision`, `updatedAt` |
+
+Each save must name the `revision` it started from. If someone else saved in the
+meantime, the API answers 409 instead of overwriting their work.
+
+Events used to have English fields at the top and French under `translations.fr`.
+The website still understands that. To convert them:
+
+```sh
+npm run migrate             # shows what would change
+npm run migrate -- --apply  # saves a backup in backups/, then converts
+```
 
 ## Deploy on Render
 
@@ -56,9 +74,10 @@ free plan has no shell, so run `set-admin` and `seed` on your own computer.
 | `GET /api/events`, `GET /api/events/:id` | public | Read events |
 | `POST /api/auth/login` | public, limited | `{email, password}` → `{token, expiresAt}`, valid for 8 hours |
 | `POST /api/events` | admin | Create; 409 if the ID exists |
-| `PUT /api/events/:id` | admin | Replace |
+| `PUT /api/events/:id` | admin | Replace; 409 if changed since it was read |
 | `DELETE /api/events/:id` | admin | Delete |
+| `GET /api/languages` | public | Read the changed texts |
+| `PUT /api/languages` | admin | Replace them; 409 if changed since they were read |
 
 Admin requests send `Authorization: Bearer <token>`. Errors look like
-`{"error": "message"}`. Events are stored in English, with French text under
-`translations.fr`.
+`{"error": "message"}`.

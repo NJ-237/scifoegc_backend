@@ -5,40 +5,25 @@
  *                                backup of them in backups/
  * Expects the website in ../scifo-egc; set WEBSITE_DIR if it is elsewhere.
  */
-const fs = require("fs");
-const path = require("path");
 const { db } = require("../src/firebase");
-
-const website = process.env.WEBSITE_DIR || path.join(__dirname, "../../scifo-egc");
-const read = (file) => JSON.parse(fs.readFileSync(path.join(website, "src/locales", file), "utf8"));
+const { backUp, readBundledEvents } = require("./website");
 
 async function main() {
   const overwrite = process.argv.includes("--overwrite");
-  const french = read("default-events.fr.json");
-  const bundled = read("default-events.json").map((event) => {
-    const fr = french.find(({ id }) => id === event.id);
-    return fr ? { ...event, translations: { fr } } : event;
-  });
-
   const events = db.collection("events");
   const snapshot = await events.get();
-  const existing = new Set(snapshot.docs.map((doc) => doc.id));
+  const existing = new Map(snapshot.docs.map((doc) => [doc.id, doc.data()]));
 
-  if (overwrite && existing.size) {
-    const folder = path.join(__dirname, "../backups");
-    const file = path.join(folder, `events-${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
-    fs.mkdirSync(folder, { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(snapshot.docs.map((doc) => ({ ...doc.data(), id: doc.id })), null, 2));
-    console.log(`Backup saved to ${file}`);
-  }
+  if (overwrite && existing.size) backUp(snapshot);
 
-  for (const event of bundled) {
-    if (existing.has(event.id) && !overwrite) {
-      console.log(`Skipped ${event.id}: already in Firestore`);
+  for (const { id, ...event } of readBundledEvents()) {
+    if (existing.has(id) && !overwrite) {
+      console.log(`Skipped ${id}: already in Firestore`);
       continue;
     }
-    await events.doc(event.id).set(event);
-    console.log(`Saved ${event.id}`);
+    const revision = (existing.get(id)?.revision ?? 0) + 1;
+    await events.doc(id).set({ ...event, revision, updatedAt: new Date().toISOString() });
+    console.log(`Saved ${id}`);
   }
 }
 

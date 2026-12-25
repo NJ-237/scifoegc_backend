@@ -8,7 +8,8 @@
     "dev": "node --watch --env-file-if-exists=.env app.js",
     "test": "node --test",
     "set-admin": "node --env-file-if-exists=.env scripts/set-admin.js",
-    "seed": "node --env-file-if-exists=.env scripts/seed-events.js"
+    "seed": "node --env-file-if-exists=.env scripts/seed-events.js",
+    "migrate": "node --env-file-if-exists=.env scripts/migrate-events.js"
   },
   "keywords": [],
   "author": "",

@@ -1,7 +1,9 @@
 const express = require("express");
 const httpError = require("./httpError");
+const { isObject, saveRevision } = require("./revisions");
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,100}$/;
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 const toEvent = (snapshot) => ({ ...snapshot.data(), id: snapshot.id });
 
@@ -12,17 +14,29 @@ function validateId(id) {
   return id;
 }
 
+function validateDate(value, name) {
+  if (value === undefined || value === "") return "";
+  const valid = typeof value === "string" && DATE_PATTERN.test(value) &&
+    new Date(`${value}T00:00:00Z`).toJSON()?.startsWith(value);
+  if (!valid) throw httpError(400, `The ${name} must look like 2027-11-18.`);
+  return value;
+}
+
+/** Keeps only the known fields. Dates may be empty while they are undecided. */
 function validateEvent(body) {
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
-    throw httpError(400, "The event must be a JSON object.");
+  if (!isObject(body?.content?.en) || !isObject(body.content.fr)) {
+    throw httpError(400, "The event needs English and French content.");
   }
-  for (const field of ["title", "date"]) {
-    if (typeof body[field] !== "string" || !body[field].trim()) {
-      throw httpError(400, `The event needs a ${field}.`);
-    }
+  const { en, fr } = body.content;
+  if (![en, fr].every(({ title }) => typeof title === "string" && title.trim())) {
+    throw httpError(400, "The event needs a title in both languages.");
   }
-  const { _id, ...event } = body;
-  return event;
+  const startDate = validateDate(body.startDate, "start date");
+  const endDate = validateDate(body.endDate, "end date") || startDate;
+  if (endDate < startDate || (endDate && !startDate)) {
+    throw httpError(400, "The event cannot end before it starts.");
+  }
+  return { startDate, endDate, content: { en, fr } };
 }
 
 function eventsRouter({ db, adminOnly }) {
@@ -43,10 +57,14 @@ function eventsRouter({ db, adminOnly }) {
   });
 
   router.post("/", adminOnly, parseBody, async (req, res) => {
-    const event = validateEvent(req.body);
-    const id = event.id ? validateId(event.id) : events.doc().id;
+    const id = validateId(req.body?.id);
+    const event = {
+      ...validateEvent(req.body),
+      revision: 1,
+      updatedAt: new Date().toISOString(),
+    };
     try {
-      await events.doc(id).create({ ...event, id });
+      await events.doc(id).create(event);
     } catch (error) {
       // gRPC code 6 = ALREADY_EXISTS
       if (error.code === 6) throw httpError(409, `An event with the ID "${id}" already exists.`);
@@ -57,9 +75,9 @@ function eventsRouter({ db, adminOnly }) {
 
   router.put("/:id", adminOnly, parseBody, async (req, res) => {
     const id = validateId(req.params.id);
-    const event = { ...validateEvent(req.body), id };
-    await events.doc(id).set(event);
-    res.json({ event });
+    const event = validateEvent(req.body);
+    const saved = await saveRevision(db, events.doc(id), req.body.revision, event);
+    res.json({ event: { ...saved, id } });
   });
 
   router.delete("/:id", adminOnly, async (req, res) => {
