@@ -1,13 +1,27 @@
 {
   "name": "scifoegc_backend",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "API of the SciFo-EGC website",
+  "main": "app.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node --env-file-if-exists=.env app.js",
+    "dev": "node --watch --env-file-if-exists=.env app.js",
+    "test": "node --test",
+    "set-admin": "node --env-file-if-exists=.env scripts/set-admin.js",
+    "seed": "node --env-file-if-exists=.env scripts/seed-events.js"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "type": "commonjs"
+  "type": "commonjs",
+  "private": true,
+  "engines": {
+    "node": ">=22.9 <25"
+  },
+  "dependencies": {
+    "cors": "^2.8.6",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.6",
+    "firebase-admin": "^14.7.0"
+  }
 }

@@ -1,0 +1,64 @@
+# SciFo-EGC backend
+
+Node + Express API for the SciFo-EGC website (`scifo-egc`). It is the only
+program that talks to Firebase: the website calls the API for events and for
+administrator sign-in.
+
+```
+Vue app ──HTTP /api──▶ this server ──Admin SDK──▶ Firestore and Firebase Auth
+```
+
+## Run locally
+
+Needs Node 22.9 or newer.
+
+1. Download a key from Firebase console > Project settings > Service accounts.
+   Keep it outside this folder: it gives full access to the project.
+2. Copy `.env.example` to `.env` and fill it in.
+3. `npm install`, then `npm run dev`. The API runs on http://localhost:3000.
+
+**The local server uses the live database.** `npm test` does not: it uses a fake one.
+
+## First-time setup
+
+1. In the Firebase console, enable Authentication > Email/Password and add a
+   user for each administrator.
+2. `npm run set-admin -- someone@example.org`
+3. `npm run seed -- --overwrite` copies the website's events, with their French
+   text, to Firestore. It saves a backup in `backups/` first. Use `--overwrite`
+   only this once: later it would undo edits made on the admin page.
+
+## Deploy on Render
+
+`render.yaml` holds the settings for Render's free plan.
+
+1. Push this project to GitHub.
+2. In the Render dashboard, choose New > Blueprint and select the repository.
+3. Render asks for two values:
+   - `FIREBASE_SERVICE_ACCOUNT`: the whole contents of the service account key file
+   - `FIREBASE_WEB_API_KEY`: from Firebase console > Project settings > General
+4. When the deploy is finished, open `https://<name>.onrender.com/api/health`. It
+   should show `{"ok":true}`. The name is in the dashboard.
+5. Build the website with `VITE_API_BASE_URL=https://<name>.onrender.com/api`.
+
+After that, every push to the default branch runs the tests and deploys. To let
+another site use the API, add its address to `ALLOWED_ORIGINS` in `render.yaml`.
+
+The free server sleeps after 15 minutes without visitors and takes about a
+minute to wake up. Meanwhile the website shows its saved copy of the events. The
+free plan has no shell, so run `set-admin` and `seed` on your own computer.
+
+## API
+
+| Request | Access | Purpose |
+|---|---|---|
+| `GET /api/health` | public | Check that the server runs |
+| `GET /api/events`, `GET /api/events/:id` | public | Read events |
+| `POST /api/auth/login` | public, limited | `{email, password}` → `{token, expiresAt}`, valid for 8 hours |
+| `POST /api/events` | admin | Create; 409 if the ID exists |
+| `PUT /api/events/:id` | admin | Replace |
+| `DELETE /api/events/:id` | admin | Delete |
+
+Admin requests send `Authorization: Bearer <token>`. Errors look like
+`{"error": "message"}`. Events are stored in English, with French text under
+`translations.fr`.

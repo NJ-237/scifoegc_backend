@@ -1,0 +1,22 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: scifoegc-backend
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm ci && npm test
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: FIREBASE_PROJECT_ID
+        value: scifoegc
+      - key: ALLOWED_ORIGINS
+        value: https://www.scifoegc.org,https://scifoegc.org,https://scifoegc.web.app,https://scifoegc.firebaseapp.com
+      - key: TRUST_PROXY
+        value: "1"
+      # Render asks for these two when the Blueprint is created.
+      - key: FIREBASE_SERVICE_ACCOUNT
+        sync: false
+      - key: FIREBASE_WEB_API_KEY
+        sync: false

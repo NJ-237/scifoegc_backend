@@ -1,10 +1,18 @@
-const http = require("http");
+const { createPasswordCheck } = require("./src/auth");
+const createApp = require("./src/createApp");
+const { db, auth } = require("./src/firebase");
 
-const server = http.createServer((req, res) => {
-  res.writeHead(200, { "Content-Type": "text/html" });
-  res.end("Hello World!");
+const { PORT = 3000, ALLOWED_ORIGINS = "", FIREBASE_WEB_API_KEY, TRUST_PROXY = 0 } = process.env;
+
+const app = createApp({
+  db,
+  auth,
+  checkPassword: createPasswordCheck(FIREBASE_WEB_API_KEY),
+  allowedOrigins: ALLOWED_ORIGINS.split(",").map((origin) => origin.trim()).filter(Boolean),
+  trustProxy: Number(TRUST_PROXY),
 });
 
-server.listen(3000, () => {
-  console.log("Server running on port 3000");
+app.listen(PORT, (error) => {
+  if (error) throw error;
+  console.log(`Server running on port ${PORT}`);
 });
