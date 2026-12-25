@@ -4,6 +4,7 @@ const { ipKeyGenerator, rateLimit } = require("express-rate-limit");
 const { login, requireAdmin } = require("./auth");
 const eventsRouter = require("./events");
 const languagesRouter = require("./languages");
+const picturesRouter = require("./pictures");
 
 /** Receives its dependencies so that tests can use a fake database and sign-in. */
 function createApp({ db, auth, checkPassword, allowedOrigins = [], trustProxy = 0, logger = console }) {
@@ -41,6 +42,7 @@ function createApp({ db, auth, checkPassword, allowedOrigins = [], trustProxy = 
   const adminOnly = requireAdmin(auth);
   app.use("/api/events", eventsRouter({ db, adminOnly }));
   app.use("/api/languages", languagesRouter({ db, adminOnly }));
+  app.use("/api/pictures", picturesRouter({ db, adminOnly }));
 
   app.use((req, res) => {
     res.status(404).json({ error: "Not found." });

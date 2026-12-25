@@ -7,10 +7,15 @@ const httpError = require("../src/httpError");
 const fakeDb = (collections) => {
   const collection = (name) => {
     const docs = collections[name] ??= new Map();
-    return {
+    const list = (pick = (data) => data) => ({
       get: async () => ({
-        docs: [...docs].map(([id, data]) => ({id, data: () => data})),
+        docs: [...docs].map(([id, data]) => ({id, data: () => pick(data)})),
       }),
+    });
+    return {
+      ...list(),
+      select: (...names) => list((data) =>
+        Object.fromEntries(names.map((name) => [name, data[name]]))),
       doc: (id) => ({
         id,
         get: async () =>
@@ -201,6 +206,49 @@ test("server errors do not leak details", async () => {
   const res = await call("GET", "/events");
   assert.equal(res.status, 500);
   assert.doesNotMatch(await res.text(), /secret/);
+});
+
+const upload = (data, {token = "admin", type = "image/png"} = {}) =>
+  fetch(`${base}/pictures?name=photo.png`, {
+    method: "POST",
+    headers: {"Content-Type": type, "Authorization": `Bearer ${token}`},
+    body: data,
+  });
+const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+  Buffer.alloc(50)]);
+
+test("an uploaded picture can be seen by anyone and listed", async () => {
+  const {picture} = await (await upload(png)).json();
+  const res = await call("GET", `/pictures/${picture.id}`);
+  assert.equal(res.headers.get("content-type"), "image/png");
+  assert.match(res.headers.get("cache-control"), /immutable/);
+  assert.deepEqual(Buffer.from(await res.arrayBuffer()), png);
+
+  const list = await call("GET", "/pictures", {token: "admin"});
+  assert.deepEqual((await list.json()).pictures, [picture]);
+  assert.equal((await call("GET", "/pictures")).status, 401);
+});
+
+test("only administrators upload, and only real pictures", async () => {
+  assert.equal((await upload(png, {token: "member"})).status, 403);
+  assert.equal((await upload(Buffer.from("<svg/>"))).status, 400);
+  assert.equal((await upload(png, {type: "text/html"})).status, 400);
+  assert.equal((await upload(Buffer.concat([png, Buffer.alloc(1e6)]))).status,
+      413);
+  assert.equal((await call("GET", "/pictures/nope")).status, 404);
+});
+
+test("a picture in use cannot be deleted", async () => {
+  const token = "admin";
+  const {picture} = await (await upload(png)).json();
+  const path = `/pictures/${picture.id}`;
+  docs.set("egc9", {content: {en: {image: `uploads/${picture.id}`}}});
+  assert.equal((await call("DELETE", path)).status, 401);
+  assert.equal((await call("DELETE", path, {token})).status, 409);
+  docs.delete("egc9");
+  assert.equal((await call("GET", path)).status, 200);
+  assert.equal((await call("DELETE", path, {token})).status, 204);
+  assert.equal((await call("GET", path)).status, 404);
 });
 
 const login = (email, password) =>

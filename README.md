@@ -34,9 +34,13 @@ Needs Node 22.9 or newer.
 |---|---|
 | `events/<id>` | `startDate`, `endDate` (`2026-11-18`, or empty), `content.en`, `content.fr`, `revision`, `updatedAt` |
 | `site/languages` | `en`, `fr`: only the texts that administrators changed; `revision`, `updatedAt` |
+| `pictures/<id>` | `name`, `size`, `type`, `data`, `createdAt`: pictures uploaded in the admin portal |
 
 Each save must name the `revision` it started from. If someone else saved in the
 meantime, the API answers 409 instead of overwriting their work.
+
+Pictures are in Firestore because Firebase Storage needs a paid plan. The website
+shrinks them before uploading, usually to less than 300 kB; the free plan holds 1 GB.
 
 Events used to have English fields at the top and French under `translations.fr`.
 The website still understands that. To convert them:
@@ -78,6 +82,10 @@ free plan has no shell, so run `set-admin` and `seed` on your own computer.
 | `DELETE /api/events/:id` | admin | Delete |
 | `GET /api/languages` | public | Read the changed texts |
 | `PUT /api/languages` | admin | Replace them; 409 if changed since they were read |
+| `GET /api/pictures/:id` | public | Show an uploaded picture |
+| `GET /api/pictures` | admin | List them |
+| `POST /api/pictures?name=` | admin | Upload a WebP, JPEG or PNG file of at most 900 kB |
+| `DELETE /api/pictures/:id` | admin | Delete; 409 while an event or text uses it |
 
 Admin requests send `Authorization: Bearer <token>`. Errors look like
 `{"error": "message"}`.
