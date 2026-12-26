@@ -1,5 +1,6 @@
 const {test, beforeEach, afterEach} = require("node:test");
 const assert = require("node:assert/strict");
+const {createCanvas} = require("@napi-rs/canvas");
 const createApp = require("../src/createApp");
 const httpError = require("../src/httpError");
 
@@ -118,6 +119,8 @@ test("writes are refused without an admin account", async () => {
   const attempts = [["POST", "/events"], ["PUT", "/events/egc7"],
     ["DELETE", "/events/egc7"], ["PUT", "/languages"],
     ["PUT", "/events/egc7/certificate"],
+    ["POST", "/events/egc7/certificate/preview"],
+    ["POST", "/private-pictures"],
     ["POST", "/events/egc7/participants"],
     ["PUT", "/events/egc7/participants/0000000000"],
     ["POST", "/events/egc7/participants/delete"]];
@@ -229,8 +232,9 @@ test("server errors do not leak details", async () => {
   assert.doesNotMatch(await res.text(), /secret/);
 });
 
-const upload = (data, {token = "admin", type = "image/png"} = {}) =>
-  fetch(`${base}/pictures?name=photo.png`, {
+const upload = (data, {token = "admin", type = "image/png",
+  to = "pictures"} = {}) =>
+  fetch(`${base}/${to}?name=photo.png`, {
     method: "POST",
     headers: {"Content-Type": type, "Authorization": `Bearer ${token}`},
     body: data,
@@ -301,8 +305,8 @@ test("repeated wrong passwords are blocked", async () => {
 
 const design = {
   published: true, template: "strata", background: "", color: "#07171a", font: "gelasio",
-  name: {x: 50, y: 45, size: 16}, code: {x: 50, y: 95, size: 3},
-  logos: ["egc7/a.webp"],
+  name: {x: 50, y: 45, size: 16}, code: {x: 50, y: 85, size: 22},
+  logos: [],
   signatories: [{name: "A. B.", image: "", role: {en: "Chair", fr: "Président"}}],
   content: {en: {title: "Certificate"}, fr: {title: "Attestation"}},
 };
@@ -328,10 +332,11 @@ test("a participant sees their certificate once it is published", async () => {
   const res = await call("GET", `/certificates/${typed}`);
   assert.equal(res.headers.get("cache-control"), "no-store");
   const {certificate} = await res.json();
-  assert.deepEqual(certificate.participant, {code: ada.code, name: "Ada Eko"});
-  assert.deepEqual(certificate.event.title, {en: "New", fr: "Nouveau"});
-  assert.equal(certificate.design.content.fr.title, "Attestation");
-  assert.doesNotMatch(JSON.stringify(certificate), /ada@x|revision|published/);
+  // Nothing else: no email address, and no parts of the design.
+  assert.deepEqual(certificate, {
+    code: ada.code, name: "Ada Eko", languages: ["en", "fr"],
+    event: {id: "egc7", title: {en: "New", fr: "Nouveau"}},
+  });
 });
 
 test("wrong codes are refused, and blocked when repeated", async () => {
@@ -393,7 +398,8 @@ test("the design is checked, and saved only by its last reader", async () => {
   assert.equal(saved.revision, 1);
   assert.equal(saved.design.extra, undefined);
   for (const wrong of [{template: "x"}, {color: "red"}, {font: "comic"}, {content: {en: {}}},
-    {logos: Array(5).fill("a")}, {name: {x: 50, y: 101, size: 16}},
+    {logos: Array(5).fill("")}, {logos: ["egc7/a.webp"]},
+    {background: `uploads/${"a".repeat(24)}`}, {code: {x: 50, y: 85, size: 3}}, {name: {x: 50, y: 101, size: 16}},
     {code: null}, {signatories: [{name: 5}]}, {template: "picture"}]) {
     assert.equal((await saveDesign(wrong, 1)).status, 400);
   }
@@ -401,11 +407,86 @@ test("the design is checked, and saved only by its last reader", async () => {
   assert.equal((await call("GET", "/events/egc7/participants")).status, 401);
 });
 
-test("a picture on a certificate cannot be deleted", async () => {
-  const {picture} = await (await upload(png)).json();
-  await saveDesign({template: "picture", background: `uploads/${picture.id}`});
-  const res = await call("DELETE", `/pictures/${picture.id}`, {token: "admin"});
-  assert.equal(res.status, 409);
+const photo = (color) => {
+  const canvas = createCanvas(300, 200);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, 300, 200);
+  return canvas.toBuffer("image/png");
+};
+const uploadPrivate = async (color = "white") => (await (await upload(
+    photo(color), {to: "private-pictures"})).json()).picture;
+
+test("pictures of certificates are only for administrators", async () => {
+  const {id} = await uploadPrivate();
+  const path = `/private-pictures/${id}`;
+  assert.equal((await call("GET", path)).status, 401);
+  assert.equal((await call("GET", path, {token: "member"})).status, 403);
+  assert.equal((await call("GET", "/private-pictures")).status, 401);
+  assert.equal((await call("GET", `/pictures/${id}`)).status, 404);
+  const res = await call("GET", path, {token: "admin"});
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("cache-control"), "no-store");
+
+  await saveDesign({template: "picture", background: `private/${id}`});
+  assert.equal((await call("DELETE", path, {token: "admin"})).status, 409);
+});
+
+const bytes = async (res) => Buffer.from(await res.arrayBuffer());
+
+test("the finished certificate is a picture and a PDF", async () => {
+  const {participants: [ada]} = await addPeople({name: "Ŋgum Ɛkɔ"});
+  const path = `/certificates/${ada.code}`;
+  assert.equal((await call("GET", `${path}/pdf`)).status, 403);
+  const {id} = await uploadPrivate();
+  await saveDesign({signatories: [{...design.signatories[0],
+    image: `private/${id}`}]});
+
+  const picture = await call("GET", `${path}/picture`);
+  assert.equal(picture.headers.get("content-type"), "image/jpeg");
+  assert.equal(picture.headers.get("cache-control"), "no-store");
+  const english = await bytes(picture);
+  assert.equal(english.readUInt16BE(0), 0xffd8);
+  const french = await bytes(await call("GET", `${path}/picture?language=fr`));
+  assert.notDeepEqual(french, english);
+
+  const pdf = await call("GET", `${path}/pdf`);
+  assert.equal(pdf.headers.get("content-type"), "application/pdf");
+  assert.match((await bytes(pdf)).toString("latin1"), /^%PDF-1.4[^]*%%EOF\n$/);
+
+  // A corrected name shows at once.
+  await admin("PUT", `/participants/${ada.code}`, {name: "Ada", email: ""});
+  assert.notDeepEqual(await bytes(await call("GET", `${path}/picture`)),
+      english);
+});
+
+test("a certificate without its picture is not given out", async () => {
+  const {participants: [ada]} = await addPeople({name: "Ada"});
+  await saveDesign({logos: [`private/${"a".repeat(24)}`]});
+  const res = await call("GET", `/certificates/${ada.code}/picture`);
+  assert.equal(res.status, 500);
+});
+
+test("a design can be seen before it is saved", async () => {
+  const preview = (changes, rest) => admin("POST", "/certificate/preview",
+      {design: {...design, ...changes}, name: "Ada", language: "en", ...rest});
+  const res = await preview();
+  assert.equal(res.headers.get("content-type"), "image/jpeg");
+  const small = await bytes(await preview({}, {small: true}));
+  assert.ok(small.length < (await bytes(res)).length);
+  assert.equal((await preview({color: "red"})).status, 400);
+  assert.deepEqual(await (await admin("GET", "/certificate")).json(),
+      {design: null, revision: 0});
+});
+
+test("names that cannot be printed are refused", async () => {
+  const names = ["Ŋgùm Ɛ\u0301kɔ̀", "Éloïse Nguyễn-O’Neil", "Иван", "Ελένη"];
+  const {participants} = await addPeople(...names.map((name) => ({name})));
+  assert.equal(participants.length, 4);
+  const res = await admin("POST", "/participants",
+      {participants: [{name: "Ada"}, {name: "李雷"}]});
+  assert.equal(res.status, 400);
+  assert.match((await res.json()).error, /李雷/);
 });
 
 test("only the listed sites may call the API from a browser", async () => {

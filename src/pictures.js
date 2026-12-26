@@ -6,6 +6,7 @@ const httpError = require("./httpError");
 const MAX_SIZE = "900kb";
 const MAX_CACHED = 40;
 const ID_PATTERN = /^[a-f0-9]{24}$/;
+const PRIVATE_PICTURE = /^private\/([a-f0-9]{24})$/;
 
 /** Looks at the content, because the declared type can be wrong. */
 function detectType(data) {
@@ -20,10 +21,14 @@ function validateId(id) {
   return id;
 }
 
-/** Pictures uploaded by administrators. Texts refer to them as "uploads/<id>". */
-function picturesRouter({ db, adminOnly }) {
+/**
+ * Pictures uploaded by administrators. Events and texts refer to them as
+ * "uploads/<id>". Those of certificates, such as signatures, are kept apart as
+ * "private/<id>": only administrators can open them.
+ */
+function picturesRouter({ db, adminOnly, isPrivate = false }) {
   const router = express.Router();
-  const pictures = db.collection("pictures");
+  const pictures = db.collection(isPrivate ? "privatePictures" : "pictures");
   const cache = new Map(); // id -> { type, data }, to save database reads
 
   router.get("/", adminOnly, async (req, res) => {
@@ -32,7 +37,8 @@ function picturesRouter({ db, adminOnly }) {
     res.json({ pictures: list.sort((a, b) => b.createdAt.localeCompare(a.createdAt)) });
   });
 
-  router.get("/:id", async (req, res) => {
+  const visible = isPrivate ? adminOnly : (req, res, next) => next();
+  router.get("/:id", visible, async (req, res) => {
     const id = validateId(req.params.id);
     if (!cache.has(id)) {
       const snapshot = await pictures.doc(id).get();
@@ -45,7 +51,7 @@ function picturesRouter({ db, adminOnly }) {
     // The ID is made from the content, so a picture never changes.
     res.set({
       "Content-Type": type,
-      "Cache-Control": "public, max-age=31536000, immutable",
+      "Cache-Control": isPrivate ? "no-store" : "public, max-age=31536000, immutable",
       "X-Content-Type-Options": "nosniff",
     }).send(data);
   });
@@ -62,13 +68,12 @@ function picturesRouter({ db, adminOnly }) {
 
   router.delete("/:id", adminOnly, async (req, res) => {
     const id = validateId(req.params.id);
-    const [events, certificates, texts] = await Promise.all([
-      db.collection("events").get(),
-      db.collection("certificates").get(),
+    const [documents, texts] = await Promise.all([
+      db.collection(isPrivate ? "certificates" : "events").get(),
       db.collection("site").doc("languages").get(),
     ]);
-    const used = [...[...events.docs, ...certificates.docs].map((doc) => doc.data()), texts.data()]
-      .some((data) => JSON.stringify(data ?? {}).includes(`uploads/${id}`));
+    const used = [...documents.docs.map((doc) => doc.data()), texts.data()]
+      .some((data) => JSON.stringify(data ?? {}).includes(`${isPrivate ? "private" : "uploads"}/${id}`));
     if (used) throw httpError(409, "This picture is still used on the website.");
     await pictures.doc(id).delete();
     cache.delete(id);
@@ -78,4 +83,4 @@ function picturesRouter({ db, adminOnly }) {
   return router;
 }
 
-module.exports = picturesRouter;
+module.exports = { PRIVATE_PICTURE, picturesRouter };

@@ -37,12 +37,28 @@ Needs Node 22.9 or newer.
 | `certificates/<event id>` | The design of the event's certificate: `published`, `template`, `background`, `color`, `name`, `code`, `logos`, `signatories`, `content.en`, `content.fr`, `revision`, `updatedAt` |
 | `participants/<code>` | `name`, `email` (may be empty), `eventId`, `createdAt`. The document ID is the participant's code |
 | `pictures/<id>` | `name`, `size`, `type`, `data`, `createdAt`: pictures uploaded in the admin portal |
+| `privatePictures/<id>` | The same, for certificates: empty designs, signatures and logos. Designs refer to them as `private/<id>` |
 
 Each save must name the `revision` it started from. If someone else saved in the
 meantime, the API answers 409 instead of overwriting their work.
 
 Pictures are in Firestore because Firebase Storage needs a paid plan. The website
 shrinks them before uploading, usually to less than 300 kB; the free plan holds 1 GB.
+
+### Certificates
+
+The server draws every certificate itself and sends only the finished page, so the
+empty design and the signatures cannot be downloaded. Each one has a QR code that
+opens `https://scifoegc.org/certificates` with its code; that page shows the name on
+record, which exposes a forged certificate. A visible signature can still be copied
+from a finished certificate.
+
+`src/certificateDrawing.js` draws the templates. To add one, add it to `DESIGNS`, to
+`TEMPLATES` in `src/certificates.js`, and to the website. Keep the pictures small:
+the free server has 512 MB of memory. The fonts in `assets/fonts` are under the SIL
+Open Font License; `PRINTABLE` in `src/certificates.js` lists the characters they have.
+
+### Older events
 
 Events used to have English fields at the top and French under `translations.fr`.
 The website still understands that. To convert them:
@@ -82,8 +98,10 @@ free plan has no shell, so run `set-admin` and `seed` on your own computer.
 | `POST /api/events` | admin | Create; 409 if the ID exists |
 | `PUT /api/events/:id` | admin | Replace; 409 if changed since it was read |
 | `DELETE /api/events/:id` | admin | Delete; 409 while the event has participants |
-| `GET /api/certificates/:code` | public, limited | Design, name and event for one code; 403 until the certificates are published |
+| `GET /api/certificates/:code` | public, limited | Name, event and languages for one code; 403 until the certificates are published |
+| `GET /api/certificates/:code/picture`, `/pdf` | public, limited | The finished certificate; `?language=en` or `fr` |
 | `GET`, `PUT /api/events/:id/certificate` | admin | Read or replace the design; 409 if changed since it was read |
+| `POST /api/events/:id/certificate/preview` | admin | Picture of the unsaved `{design, name, language, small}` |
 | `GET /api/events/:id/participants` | admin | List the participants with their codes |
 | `POST /api/events/:id/participants` | admin | Add at most 400; people already on the list are skipped |
 | `PUT /api/events/:id/participants/:code` | admin | Correct a name or email address |
@@ -93,7 +111,8 @@ free plan has no shell, so run `set-admin` and `seed` on your own computer.
 | `GET /api/pictures/:id` | public | Show an uploaded picture |
 | `GET /api/pictures` | admin | List them |
 | `POST /api/pictures?name=` | admin | Upload a WebP, JPEG or PNG file of at most 900 kB |
-| `DELETE /api/pictures/:id` | admin | Delete; 409 while an event, certificate or text uses it |
+| `DELETE /api/pictures/:id` | admin | Delete; 409 while an event or text uses it |
+| `/api/private-pictures` | admin | The same four requests for the pictures of certificates; reading needs an admin too |
 
 Admin requests send `Authorization: Bearer <token>`. Errors look like
 `{"error": "message"}`.
