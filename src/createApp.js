@@ -2,6 +2,7 @@ const cors = require("cors");
 const express = require("express");
 const { ipKeyGenerator, rateLimit } = require("express-rate-limit");
 const { login, requireAdmin } = require("./auth");
+const certificatesRouter = require("./certificates");
 const eventsRouter = require("./events");
 const languagesRouter = require("./languages");
 const picturesRouter = require("./pictures");
@@ -40,6 +41,7 @@ function createApp({ db, auth, checkPassword, allowedOrigins = [], trustProxy = 
   });
 
   const adminOnly = requireAdmin(auth);
+  app.use("/api", certificatesRouter({ db, adminOnly }));
   app.use("/api/events", eventsRouter({ db, adminOnly }));
   app.use("/api/languages", languagesRouter({ db, adminOnly }));
   app.use("/api/pictures", picturesRouter({ db, adminOnly }));

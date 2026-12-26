@@ -81,11 +81,14 @@ function eventsRouter({ db, adminOnly }) {
   });
 
   router.delete("/:id", adminOnly, async (req, res) => {
-    await events.doc(validateId(req.params.id)).delete();
+    const id = validateId(req.params.id);
+    const participants = await db.collection("participants").where("eventId", "==", id).limit(1).get();
+    if (participants.docs.length) throw httpError(409, "This event has participants with a certificate.");
+    await Promise.all([events.doc(id).delete(), db.collection("certificates").doc(id).delete()]);
     res.status(204).end();
   });
 
   return router;
 }
 
-module.exports = eventsRouter;
+module.exports = Object.assign(eventsRouter, { validateId });

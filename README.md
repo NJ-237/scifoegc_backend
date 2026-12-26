@@ -34,6 +34,8 @@ Needs Node 22.9 or newer.
 |---|---|
 | `events/<id>` | `startDate`, `endDate` (`2026-11-18`, or empty), `content.en`, `content.fr`, `revision`, `updatedAt` |
 | `site/languages` | `en`, `fr`: only the texts that administrators changed; `revision`, `updatedAt` |
+| `certificates/<event id>` | The design of the event's certificate: `published`, `template`, `background`, `color`, `name`, `code`, `logos`, `signatories`, `content.en`, `content.fr`, `revision`, `updatedAt` |
+| `participants/<code>` | `name`, `email` (may be empty), `eventId`, `createdAt`. The document ID is the participant's code |
 | `pictures/<id>` | `name`, `size`, `type`, `data`, `createdAt`: pictures uploaded in the admin portal |
 
 Each save must name the `revision` it started from. If someone else saved in the
@@ -79,13 +81,19 @@ free plan has no shell, so run `set-admin` and `seed` on your own computer.
 | `POST /api/auth/login` | public, limited | `{email, password}` → `{token, expiresAt}`, valid for 8 hours |
 | `POST /api/events` | admin | Create; 409 if the ID exists |
 | `PUT /api/events/:id` | admin | Replace; 409 if changed since it was read |
-| `DELETE /api/events/:id` | admin | Delete |
+| `DELETE /api/events/:id` | admin | Delete; 409 while the event has participants |
+| `GET /api/certificates/:code` | public, limited | Design, name and event for one code; 403 until the certificates are published |
+| `GET`, `PUT /api/events/:id/certificate` | admin | Read or replace the design; 409 if changed since it was read |
+| `GET /api/events/:id/participants` | admin | List the participants with their codes |
+| `POST /api/events/:id/participants` | admin | Add at most 400; people already on the list are skipped |
+| `PUT /api/events/:id/participants/:code` | admin | Correct a name or email address |
+| `POST /api/events/:id/participants/delete` | admin | Remove those in `{codes}` |
 | `GET /api/languages` | public | Read the changed texts |
 | `PUT /api/languages` | admin | Replace them; 409 if changed since they were read |
 | `GET /api/pictures/:id` | public | Show an uploaded picture |
 | `GET /api/pictures` | admin | List them |
 | `POST /api/pictures?name=` | admin | Upload a WebP, JPEG or PNG file of at most 900 kB |
-| `DELETE /api/pictures/:id` | admin | Delete; 409 while an event or text uses it |
+| `DELETE /api/pictures/:id` | admin | Delete; 409 while an event, certificate or text uses it |
 
 Admin requests send `Authorization: Bearer <token>`. Errors look like
 `{"error": "message"}`.

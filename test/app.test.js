@@ -12,8 +12,16 @@ const fakeDb = (collections) => {
         docs: [...docs].map(([id, data]) => ({id, data: () => pick(data)})),
       }),
     });
+    const where = (field, operator, value) => {
+      const get = async (count) => ({
+        docs: (await list().get()).docs
+            .filter((doc) => doc.data()[field] === value).slice(0, count),
+      });
+      return {get: () => get(), limit: (count) => ({get: () => get(count)})};
+    };
     return {
       ...list(),
+      where,
       select: (...names) => list((data) =>
         Object.fromEntries(names.map((name) => [name, data[name]]))),
       doc: (id) => ({
@@ -25,6 +33,7 @@ const fakeDb = (collections) => {
           docs.set(id, data);
         },
         set: (data) => docs.set(id, data),
+        update: async (data) => docs.set(id, {...docs.get(id), ...data}),
         delete: async () => docs.delete(id),
       }),
     };
@@ -33,7 +42,15 @@ const fakeDb = (collections) => {
     get: (ref) => ref.get(),
     set: (ref, data) => ref.set(data),
   };
-  return {collection, runTransaction: (run) => run(transaction)};
+  const batch = () => {
+    const steps = [];
+    return {
+      create: (ref, data) => steps.push(() => ref.create(data)),
+      delete: (ref) => steps.push(() => ref.delete()),
+      commit: () => Promise.all(steps.map((step) => step())),
+    };
+  };
+  return {collection, batch, runTransaction: (run) => run(transaction)};
 };
 
 const verify = async (token) => {
@@ -99,7 +116,11 @@ test("anyone can read events", async () => {
 
 test("writes are refused without an admin account", async () => {
   const attempts = [["POST", "/events"], ["PUT", "/events/egc7"],
-    ["DELETE", "/events/egc7"], ["PUT", "/languages"]];
+    ["DELETE", "/events/egc7"], ["PUT", "/languages"],
+    ["PUT", "/events/egc7/certificate"],
+    ["POST", "/events/egc7/participants"],
+    ["PUT", "/events/egc7/participants/0000000000"],
+    ["POST", "/events/egc7/participants/delete"]];
   for (const [method, path] of attempts) {
     const body = method === "DELETE" ? undefined : valid;
     assert.equal((await call(method, path, {body})).status, 401);
@@ -276,6 +297,115 @@ test("repeated wrong passwords are blocked", async () => {
   assert.equal((await login(" ADMIN", "wrong")).status, 429);
   // Other accounts are not affected
   assert.equal((await login("member", "wrong")).status, 401);
+});
+
+const design = {
+  published: true, template: "strata", background: "", color: "#07171a", font: "gelasio",
+  name: {x: 50, y: 45, size: 16}, code: {x: 50, y: 95, size: 3},
+  logos: ["egc7/a.webp"],
+  signatories: [{name: "A. B.", image: "", role: {en: "Chair", fr: "Président"}}],
+  content: {en: {title: "Certificate"}, fr: {title: "Attestation"}},
+};
+const admin = (method, path, body) =>
+  call(method, `/events/egc7${path}`, {token: "admin", body});
+const saveDesign = (changes = {}, revision = 0) =>
+  admin("PUT", "/certificate", {design: {...design, ...changes}, revision});
+const addPeople = async (...participants) =>
+  (await admin("POST", "/participants", {participants})).json();
+
+test("a participant sees their certificate once it is published", async () => {
+  const {participants: [ada]} =
+    await addPeople({name: " Ada  Eko ", email: "ada@x.org", role: "x"});
+  assert.match(ada.code, /^[0-9A-HJKMNP-TV-Z]{10}$/);
+  assert.equal((await call("GET", `/certificates/${ada.code}`)).status, 403);
+  assert.equal((await saveDesign({published: false})).status, 200);
+  assert.equal((await call("GET", `/certificates/${ada.code}`)).status, 403);
+  await saveDesign({}, 1);
+
+  // Typed by hand: small letters, a hyphen, and O and L for 0 and 1
+  const typed = `${ada.code.slice(0, 5)}-${ada.code.slice(5)}`.toLowerCase()
+      .replace(/0/g, "o").replace(/1/g, "l");
+  const res = await call("GET", `/certificates/${typed}`);
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  const {certificate} = await res.json();
+  assert.deepEqual(certificate.participant, {code: ada.code, name: "Ada Eko"});
+  assert.deepEqual(certificate.event.title, {en: "New", fr: "Nouveau"});
+  assert.equal(certificate.design.content.fr.title, "Attestation");
+  assert.doesNotMatch(JSON.stringify(certificate), /ada@x|revision|published/);
+});
+
+test("wrong codes are refused, and blocked when repeated", async () => {
+  assert.equal((await call("GET", "/certificates/ABCDE-12345")).status, 404);
+  assert.equal((await call("GET", "/certificates/short")).status, 404);
+  const tries = Array.from({length: 60},
+      () => call("GET", "/certificates/0000000000"));
+  const statuses = (await Promise.all(tries)).map(({status}) => status);
+  assert.ok(statuses.includes(429));
+});
+
+test("a list can be sent again without duplicates", async () => {
+  const people = [{name: "Ada Eko", email: "ada@x.org"}, {name: "Ben Fru"}];
+  assert.equal((await addPeople(...people, people[1])).participants.length, 2);
+  const again = await addPeople({name: "ADA EKO", email: "Ada@x.org"},
+      {name: "Ada Eko", email: "other@x.org"});
+  assert.equal(again.skipped, 1);
+  const {participants} = await (await admin("GET", "/participants")).json();
+  assert.equal(participants.length, 3);
+  assert.equal(new Set(participants.map(({code}) => code)).size, 3);
+
+  for (const body of [{}, {participants: [{name: " "}]},
+    {participants: [{name: "A", email: "nope"}]},
+    {participants: Array(401).fill({name: "A"})}]) {
+    assert.equal((await admin("POST", "/participants", body)).status, 400);
+  }
+  const elsewhere = await call("POST", "/events/nope/participants",
+      {token: "admin", body: {participants: people}});
+  assert.equal(elsewhere.status, 404);
+});
+
+test("participants can be corrected and removed, per event", async () => {
+  const {participants: [ada, ben]} =
+    await addPeople({name: "Ada"}, {name: "Ben"});
+  const path = `/participants/${ada.code}`;
+  const res = await admin("PUT", path, {name: "Ada Eko", email: ""});
+  assert.equal((await res.json()).participant.code, ada.code);
+  docs.set("egc8", {...valid});
+  const other = (method, rest, body) =>
+    call(method, `/events/egc8${rest}`, {token: "admin", body});
+  assert.equal((await other("PUT", path, {name: "X"})).status, 404);
+  await other("POST", "/participants/delete", {codes: [ada.code]});
+
+  // An event cannot be deleted while people have a certificate for it.
+  assert.equal((await admin("DELETE", "")).status, 409);
+  await admin("POST", "/participants/delete", {codes: [ada.code, "x"]});
+  const {participants} = await (await admin("GET", "/participants")).json();
+  assert.deepEqual(participants.map(({name}) => name), ["Ben"]);
+  await admin("POST", "/participants/delete", {codes: [ben.code]});
+  assert.equal((await admin("DELETE", "")).status, 204);
+});
+
+test("the design is checked, and saved only by its last reader", async () => {
+  const read = async () => (await admin("GET", "/certificate")).json();
+  assert.deepEqual(await read(), {design: null, revision: 0});
+  assert.equal((await saveDesign({extra: 1})).status, 200);
+  assert.equal((await saveDesign()).status, 409);
+  const saved = await read();
+  assert.equal(saved.revision, 1);
+  assert.equal(saved.design.extra, undefined);
+  for (const wrong of [{template: "x"}, {color: "red"}, {font: "comic"}, {content: {en: {}}},
+    {logos: Array(5).fill("a")}, {name: {x: 50, y: 101, size: 16}},
+    {code: null}, {signatories: [{name: 5}]}, {template: "picture"}]) {
+    assert.equal((await saveDesign(wrong, 1)).status, 400);
+  }
+  assert.equal((await call("GET", "/events/egc7/certificate")).status, 401);
+  assert.equal((await call("GET", "/events/egc7/participants")).status, 401);
+});
+
+test("a picture on a certificate cannot be deleted", async () => {
+  const {picture} = await (await upload(png)).json();
+  await saveDesign({template: "picture", background: `uploads/${picture.id}`});
+  const res = await call("DELETE", `/pictures/${picture.id}`, {token: "admin"});
+  assert.equal(res.status, 409);
 });
 
 test("only the listed sites may call the API from a browser", async () => {

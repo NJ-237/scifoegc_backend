@@ -62,11 +62,12 @@ function picturesRouter({ db, adminOnly }) {
 
   router.delete("/:id", adminOnly, async (req, res) => {
     const id = validateId(req.params.id);
-    const [events, texts] = await Promise.all([
+    const [events, certificates, texts] = await Promise.all([
       db.collection("events").get(),
+      db.collection("certificates").get(),
       db.collection("site").doc("languages").get(),
     ]);
-    const used = [...events.docs.map((doc) => doc.data()), texts.data()]
+    const used = [...[...events.docs, ...certificates.docs].map((doc) => doc.data()), texts.data()]
       .some((data) => JSON.stringify(data ?? {}).includes(`uploads/${id}`));
     if (used) throw httpError(409, "This picture is still used on the website.");
     await pictures.doc(id).delete();
